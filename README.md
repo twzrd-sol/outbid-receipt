@@ -29,9 +29,10 @@ is disputed.
    your own configuration, together with `iss`. Never fetch keys because a receipt arrived.
 2. JSON answers carry the token in the `Outbid-Receipt` response header (read it first; fall back to
    `X-Outbid-Receipt` only when it is absent, see Aliases). Streams carry it as the last SSE
-   comment, `: outbid-receipt=v1....`, directly after the `: outbid-sha256=<hex> bytes=<n>` comment; the signed
-   body is the first `n` bytes of the stream.
-3. Verify the signature over `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>` before parsing anything, then the one
+   comment, `: outbid-receipt=v1....` (`v2....` on a Solana payment), directly after the
+   `: outbid-sha256=<hex> bytes=<n>` comment; the signed body is the first `n` bytes of the stream.
+3. Verify the signature over `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>` (for a v2 token,
+   `OUTBID:DELIVERY_RECEIPT_V2.<payload_b64url>`) before parsing anything, then the one
    spelling of the payload, the issuer and key validity, then every field against what you know: your request
    bytes, the response bytes, your payer address, the payment requirement you signed (payee, asset, amount), the
    settlement transaction, the model you named, and your own age limit. A value you do not supply is refused as
