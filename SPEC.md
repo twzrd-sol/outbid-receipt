@@ -349,6 +349,20 @@ over the text exactly as sent before parsing, then rebuilds the one spelling.*
 - `payee` is `matched.payTo`, the owner wallet. The money lands in that
   wallet's associated token account, which the receipt does not name; a
   verifier derives it with `expectedTokenAccount(owner, mint, tokenProgram)`.
+- `payer` is the token authority the facilitator verified: the wallet that
+  owns the source token account. The facilitator's fee payer signs every
+  Solana transaction too and is never the payer. When the settle response
+  names a key other than the verified one, or the payer on record is the fee
+  payer the 402 offered, no receipt is issued (access log
+  `receipt: "bad_field:payer"`) and the `200` goes out as without receipts.
+- `network` in a receipt is always the CAIP-2 id. A facilitator may still
+  report the x402 v1 names `solana` or `solana-devnet`: the issuer maps
+  them before signing, and the npm fetch wrapper maps them when it reads the
+  payment response. `verifyReceiptV2` compares the buyer's value exactly.
+- The v1 text above still describes the v1 issuer and `verifyReceipt`: with
+  `OUTBID_RECEIPT_V2_SVM` unset a Solana settlement gets no receipt
+  (`skipped:not_evm`), and `verifyReceipt` answers `bad_token` for a `v2`
+  token. v2 changes neither.
 - `asset` is scoped to the assets outbid's 402 already offers on Solana
   (USDC on the classic token program). Token-2022 mints with transfer fees
   or hooks, the Tempo rail and `/v1/session/chat/completions` stay out.

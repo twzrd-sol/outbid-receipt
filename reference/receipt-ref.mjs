@@ -66,7 +66,7 @@ export function b58encode(bytes) {
   }
   let out = '1'.repeat(zeros);
   for (let i = digits.length - 1; i >= 0; i -= 1) out += B58[digits[i]];
-  return out === '' ? '1' : out;
+  return out;
 }
 const isB58 = (text, byteLen) => {
   if (typeof text !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,128}$/.test(text)) return false;

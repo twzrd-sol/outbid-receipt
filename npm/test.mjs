@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import crypto from 'node:crypto';
-import { verifyReceipt, verifyReceiptV2, signReceiptV2, splitSseReceipt, splitSseReceiptV2, withReceiptVerification, expectedTokenAccount, KEYS_PATH } from './index.mjs';
+import { verifyReceipt, verifyReceiptV2, signReceiptV2, splitSseReceipt, splitSseReceiptV2, withReceiptVerification, expectedTokenAccount, KEYS_PATH, SOLANA_NETWORK_ALIASES, b58encode, b58decode } from './index.mjs';
 
 const dir = new URL(process.env.RECEIPT_VECTORS_DIR ? 'file://' + process.env.RECEIPT_VECTORS_DIR.replace(/\/?$/, '/') : '../vectors/', import.meta.url);
 const V = JSON.parse(readFileSync(new URL('receipt-vectors.json', dir), 'utf8'));
@@ -115,6 +115,44 @@ test('fetch wrapper verifies a Solana v2 stream', async () => {
   assert.equal(await res.text(), c.stream_utf8);
   const verified = await res.receiptReady;
   assert.equal(verified.ok, true, JSON.stringify(verified));
+});
+
+// The valid v2 header vector behind a payment response the test chooses; expect adds to the three payment terms.
+const v2Wrapped = async (paymentResponse, expect = {}) => {
+  const d = V2.defaults, e = d.expect, token = V2.cases.find((c) => c.name === 'v2_valid_header').token;
+  const payment = Buffer.from(JSON.stringify({ success: true, transaction: e.settlement_ref, ...paymentResponse })).toString('base64');
+  const f = withReceiptVerification(mockFetch(200, { 'content-type': 'application/json', 'outbid-receipt': token, 'payment-response': payment }, e.body_utf8), {
+    keys: d.keys, iss: d.iss, maxAgeSeconds: d.max_age_seconds, now: () => d.now_seconds,
+    expect: { payee: e.payee, asset: e.asset, amount_atomic: e.amount_atomic, ...expect },
+  });
+  return (await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: e.request_body_utf8 })).receipt;
+};
+
+test('wrapper: a legacy Solana network name in the payment response is read as its CAIP-2 id', async () => {
+  const e = V2.defaults.expect;
+  assert.equal(SOLANA_NETWORK_ALIASES.solana, e.network);
+  assert.equal((await v2Wrapped({ network: 'solana', payer: e.payer })).ok, true);
+  assert.equal((await v2Wrapped({ network: 'solana-devnet', payer: e.payer })).reason, 'mismatch:network');
+  assert.equal((await v2Wrapped({ network: 'Solana', payer: e.payer })).reason, 'mismatch:network');
+  // A value the caller passes is compared as given.
+  assert.equal((await v2Wrapped({ network: e.network, payer: e.payer }, { network: 'solana' })).reason, 'mismatch:network');
+});
+
+test('wrapper: on Solana the buyer names the payer when the payment response leaves it out or names another key', async () => {
+  const e = V2.defaults.expect;
+  assert.equal((await v2Wrapped({ network: e.network })).reason, 'missing_expectation:payer');
+  assert.equal((await v2Wrapped({ network: e.network, payer: e.payee })).reason, 'mismatch:payer');
+  assert.equal((await v2Wrapped({ network: e.network }, { payer: e.payer })).ok, true);
+  assert.equal((await v2Wrapped({ network: e.network, payer: e.payee }, { payer: e.payer })).ok, true);
+});
+
+test('b58encode and b58decode round-trip leading zero bytes; empty bytes are the empty string', () => {
+  assert.equal(b58encode(new Uint8Array(0)), '');
+  assert.equal(b58encode(Uint8Array.from([0])), '1');
+  for (const bytes of [[0], [0, 0, 1], [1], [255, 255], Array(32).fill(0), Array(32).fill(255)]) {
+    assert.deepEqual([...b58decode(b58encode(Uint8Array.from(bytes)))], bytes);
+  }
+  assert.throws(() => b58decode(''));
 });
 
 const fixtureExpect = () => ({

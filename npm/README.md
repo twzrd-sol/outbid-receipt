@@ -14,4 +14,15 @@ not supply is refused (`missing_expectation:<name>`), never passed. No receipt m
 never "not paid". The `fetch` wrapper reads `Outbid-Receipt` and falls back to `X-Outbid-Receipt` (alias until
 2027-01-31).
 
+## Solana (v2)
+
+- `network` in a receipt is the CAIP-2 id (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` for mainnet). When the
+  `PAYMENT-RESPONSE` header still says `solana` or `solana-devnet`, the fetch wrapper reads it as the CAIP-2
+  id (`SOLANA_NETWORK_ALIASES`). `verifyReceiptV2` compares exactly the value you pass.
+- `payer` is the wallet that owns the token account you paid from, never the facilitator's fee payer. Pass your
+  own wallet as `expect.payer`: a payment response may leave the payer out, and the wrapper then answers
+  `missing_expectation:payer`.
+- `payee` is the seller's wallet, not its token account. `expectedTokenAccount(payee, asset, tokenProgram)`
+  gives the account the payment lands in.
+
 License: Apache-2.0

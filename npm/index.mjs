@@ -65,7 +65,7 @@ export function b58encode(bytes) {
   }
   let out = '1'.repeat(zeros);
   for (let i = digits.length - 1; i >= 0; i -= 1) out += B58[digits[i]];
-  return out === '' ? '1' : out;
+  return out;
 }
 const isB58 = (text, byteLen) => {
   if (typeof text !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,128}$/.test(text)) return false;
@@ -467,6 +467,15 @@ async function describeRequest(input, init) {
   return { method, path, request_body: body, model };
 }
 
+// x402 v1 network names a facilitator may still report in the payment response. A receipt always carries the
+// CAIP-2 id, so the wrapper reads these two names as the ids below. A value the caller passes in opts.expect is
+// compared as given.
+export const SOLANA_NETWORK_ALIASES = Object.freeze({
+  solana: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+  'solana-devnet': 'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1',
+});
+const settledNetwork = (v) => (isStr(v) ? (Object.hasOwn(SOLANA_NETWORK_ALIASES, v) ? SOLANA_NETWORK_ALIASES[v] : v) : undefined);
+
 function buildExpect(reqInfo, res, staticExpect, body) {
   const settled = readPaymentResponse(res.headers);
   const e = { ...(isObj(staticExpect) ? staticExpect : {}) };
@@ -476,7 +485,7 @@ function buildExpect(reqInfo, res, staticExpect, body) {
     method: reqInfo.method,
     path: reqInfo.path,
     model: e.model ?? reqInfo.model,
-    network: e.network ?? (isStr(settled.network) ? settled.network : undefined),
+    network: e.network ?? settledNetwork(settled.network),
     payer: e.payer ?? (isStr(settled.payer) ? settled.payer : undefined),
     payee: e.payee,
     asset: e.asset,
@@ -496,7 +505,8 @@ const verdict = (r) => (r && r.ok ? { ok: true, reason: null, kid: r.kid } : { o
  * opts.expect        optional: { payee, asset, amount_atomic } from the payment requirement the buyer signed, and
  *                    overrides for payer, network, settlement_ref, model. A plain object, or a function
  *                    (request info) => object. Without payee, asset and amount_atomic the verdict is
- *                    missing_expectation:<name>: a check that did not happen is never a pass.
+ *                    missing_expectation:<name>: a check that did not happen is never a pass. On Solana pass
+ *                    payer (your wallet) too: a payment response may leave the payer out.
  * opts.now           optional () => Unix seconds, for tests.
  *
  * JSON answers: the Outbid-Receipt header (or, when it is absent, the alias X-Outbid-Receipt) is verified against a clone of the body before the response is returned.
