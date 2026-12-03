@@ -134,6 +134,11 @@ test('wrapper: a legacy Solana network name in the payment response is read as i
   assert.equal((await v2Wrapped({ network: 'solana', payer: e.payer })).ok, true);
   assert.equal((await v2Wrapped({ network: 'solana-devnet', payer: e.payer })).reason, 'mismatch:network');
   assert.equal((await v2Wrapped({ network: 'Solana', payer: e.payer })).reason, 'mismatch:network');
+  // Only the two own keys are names: a prototype key stays the text the facilitator sent.
+  for (const name of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    assert.equal(Object.hasOwn(SOLANA_NETWORK_ALIASES, name), false);
+    assert.equal((await v2Wrapped({ network: name, payer: e.payer })).reason, 'mismatch:network');
+  }
   // A value the caller passes is compared as given.
   assert.equal((await v2Wrapped({ network: e.network, payer: e.payer }, { network: 'solana' })).reason, 'mismatch:network');
 });
