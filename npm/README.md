@@ -23,6 +23,9 @@ never "not paid". The `fetch` wrapper reads `Outbid-Receipt` and falls back to `
   own wallet as `expect.payer`: a payment response may leave the payer out, and the wrapper then answers
   `missing_expectation:payer`.
 - `payee` is the seller's wallet, not its token account. `expectedTokenAccount(payee, asset, tokenProgram)`
-  gives the account the payment lands in.
+  gives the account the payment lands in. Pass the token program that owns the mint (for USDC,
+  `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`): the helper derives an address for any 32-byte key and does not
+  check that it is a token program. `verifyReceiptV2` compares the wallet only.
+- Outbid signs v2 for Solana payments only; a Base payment gets a v1 receipt.
 
 License: Apache-2.0
