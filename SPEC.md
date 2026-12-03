@@ -358,18 +358,23 @@ over the text exactly as sent before parsing, then rebuilds the one spelling.*
   `verifyReceiptV2` compares the wallet only; where the money landed is a
   chain read the buyer makes with `settlement_ref`.
 - `payer` is the token authority the facilitator verified: the wallet that
-  owns the source token account. The facilitator's fee payer signs every
-  Solana transaction too and is never the payer. When verification named no
-  payer, when the settle response names a key other than the verified one,
-  or when the payer is the fee payer the 402 offered, no receipt is issued
-  (access log `receipt: "bad_field:payer"`) and the `200` goes out as
-  without receipts.
+  owns the source token account. The issuer takes this key from its
+  facilitator's verify answer and does not parse the transaction itself. The
+  facilitator's fee payer signs every Solana transaction too and is never the
+  payer; the issuer's check covers the one fee payer its 402 offered. When
+  verification named no payer, when the settle response names a key other
+  than the verified one, or when the payer is the fee payer the 402 offered,
+  no receipt is issued (access log `receipt: "bad_field:payer"`) and the
+  `200` goes out as without receipts.
 - `network` in a receipt is always the CAIP-2 id. A facilitator may still
   report the x402 v1 names `solana` or `solana-devnet`: the issuer maps
   them before signing, and the npm fetch wrapper maps them when it reads the
   payment response. `verifyReceiptV2` compares the buyer's value exactly.
   The issuer signs the network its 402 offered, so a deployment set to devnet
   signs the devnet id and a buyer who expects mainnet gets `mismatch:network`.
+  The buyer supplies the network it paid on: the npm fetch wrapper takes it
+  from the seller's payment response, which is not signed, when the buyer
+  passes none.
 - The v1 text above still describes the v1 issuer and `verifyReceipt`: with
   `OUTBID_RECEIPT_V2_SVM` unset a Solana settlement gets no receipt
   (`skipped:not_evm`), and `verifyReceipt` answers `bad_token` for a `v2`

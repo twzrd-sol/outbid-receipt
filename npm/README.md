@@ -14,6 +14,11 @@ not supply is refused (`missing_expectation:<name>`), never passed. No receipt m
 never "not paid". The `fetch` wrapper reads `Outbid-Receipt` and falls back to `X-Outbid-Receipt` (alias until
 2027-01-31).
 
+The `fetch` wrapper fills `network`, `payer` and `settlement_ref` from the seller's `PAYMENT-RESPONSE` header when
+you do not pass them in `expect`. That header is not signed. Pass the network you paid on and your own payer as
+`expect.network` and `expect.payer`: without them a receipt for another network that agrees with its own header
+reads as verified.
+
 ## Solana (v2)
 
 - `network` in a receipt is the CAIP-2 id (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` for mainnet). When the
