@@ -1,7 +1,11 @@
-# Outbid-Receipt v1: seller-signed delivery receipt (rev B)
+# Outbid-Receipt v1 and v2: seller-signed delivery receipt (rev C)
 
-Status: v1 (rev B). Deployed in production on outbid.sh since 2026-11-23T02:42:23Z. Keys at
-`https://outbid.sh/.well-known/outbid-receipt-keys.json`. Rev A was never issued, so rev B is still `v1`.
+Status: v1 is deployed in production on outbid.sh since 2026-11-23T02:42:23Z. Keys at
+`https://outbid.sh/.well-known/outbid-receipt-keys.json`. Rev A was never issued, so rev B was still `v1`.
+
+Rev C (2026-12-03) adds `v2` for Solana settlements (see "v2: Solana" below) and changes nothing that a `v1`
+token, signer or verifier does. Every Base receipt is still `v1`, byte for byte as rev B. As of 2026-12-03, `v2`
+is implemented in outbid behind `OUTBID_RECEIPT_V2_SVM`, which is off, so outbid.sh does not yet issue it.
 
 Names (decided 2026-11-23): the header is `Outbid-Receipt` and the key path is
 `/.well-known/outbid-receipt-keys.json`. The token format, the signing domain `OUTBID:DELIVERY_RECEIPT_V1`, the
@@ -16,7 +20,9 @@ the old digest header and the old path are gone; do not build on them.
 In this repository:
 
 - `reference/receipt-ref.mjs`: reference signer and verifier, `node:crypto` only. `KEYS_PATH` names the key URL.
-- `vectors/receipt-vectors.json`: 54 cases with their inputs and expected verdicts, for a verifier in any language.
+- `vectors/receipt-vectors.json`: 54 `v1` cases with their inputs and expected verdicts, for a verifier in any language.
+- `vectors/receipt-vectors-v2.json`: 33 `v2` cases, mostly Solana. `reference/make-vectors-v2.mjs` writes it
+  (`--check` confirms the file matches).
 - `vectors/receipt-fixture-live-20261123.json`: one real receipt from `https://outbid.sh`, with the key, request
   and response bytes needed to verify it.
 
@@ -95,8 +101,8 @@ template. The rebuilt text is compared, never signed or verified.
 Duplicate keys are rejected by this exact-match check, and by nothing else: `JSON.parse` keeps one of the two
 values, so the rebuilt text cannot equal the payload. There is no separate scanner of the raw text.
 
-There is no `ext` field. Any change to the keys or formats waits for `v2`, with domain
-`OUTBID:DELIVERY_RECEIPT_V2`.
+There is no `ext` field. A change to the keys or formats is a new version with its own domain: `v2`, with domain
+`OUTBID:DELIVERY_RECEIPT_V2`, is the first (see "v2: Solana"). It keeps these twelve keys and this spelling.
 
 ## When it is issued
 
@@ -117,7 +123,8 @@ lowercased before signing. Anything else gets no receipt, and the `200`, its bod
 out exactly as without receipts:
 
 - Solana, or any settlement the facilitator reports on a network that is not `eip155:`
-  (access log `receipt: "skipped:not_evm"`).
+  (access log `receipt: "skipped:not_evm"`). An issuer that issues `v2` gives a Solana settlement a `v2`
+  receipt instead (see "v2: Solana"); every other network is still skipped.
 - A payer or transaction that is not `0x` hex of the right length (`receipt: "bad_field:<key>"`).
 - The Tempo rail: the Base accept that carries `extra.tempoSettlement` and settles through Tempo's facilitator
   (`receipt: "skipped:tempo_rail"`). Its code and test double put the Base leg in `s.transaction`,
@@ -201,11 +208,11 @@ The steps run in this order and the first failure is the verdict. The names in b
 reference and the vectors use.
 
 1. Token shape [`bad_token`]. A string of at most 6200 characters in three parts separated by `.`; the first is
-   `v1`; the payload is 1 to 6000 base64url characters and the signature is 86; decoding each and encoding it
+   `v1` (or `v2`, for a verifier that accepts it: see "v2: Solana"); the payload is 1 to 6000 base64url characters and the signature is 86; decoding each and encoding it
    again gives the same text.
 2. Signature [`bad_signature`]. The pinned keys come first [`bad_pinned_keys`: none, or an entry that is not an
    Ed25519 JWK with a valid `kid` and a 43-character `x`]. Ed25519 over the ASCII bytes of `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>`
-   under one of the pinned keys. Nothing is parsed before this passes.
+   (`OUTBID:DELIVERY_RECEIPT_V2.` for a `v2` token) under one of the pinned keys. Nothing is parsed before this passes.
 3. One reading. The decoded payload parses as a JSON object [`bad_json`]. It has exactly the twelve keys, and
    `request` exactly its three [`bad_keys`]. Every value has its format [`bad_field:<key>`, for example
    `bad_field:body_sha256` or `bad_field:request.sha256`]. The text is the one spelling [`not_canonical`].
@@ -228,7 +235,8 @@ reference and the vectors use.
    A value the caller does not supply is [`missing_expectation:<name>`], never a pass. The names, checked in this
    order before any comparison: `body`, `request_body`, `method`, `path`, `network`, `payer`, `payee`,
    `asset`, `amount_atomic`, `settlement_ref`, `model`, `max_age_seconds`, `now_seconds`. Addresses and hashes the
-   buyer holds are lowercased before the comparison, because they are hex. Nothing else is normalized.
+   buyer holds are lowercased before the comparison, because they are hex. Nothing else is normalized. (In `v2`,
+   only on an `eip155:` network: base58 is case-sensitive and compared exactly.)
 6. Age. `issued_at` more than 300 seconds ahead of the caller's clock is [`issued_in_future`]; older than the
    caller's own limit, strictly, is [`too_old`] (exactly at the limit passes).
 
@@ -265,7 +273,7 @@ The 54 cases:
 |---|---|---|
 | Nothing | non-stream; stream; second of two pinned keys; exactly at the age limit; buyer holds its hex in another letter case | ok (5) |
 | Another payload text under a valid signature: pretty-printed, reordered, a duplicate key, a respelled number, one changed character. Also one changed signature character, the wrong pinned key, a signature made without the domain or under another | `bad_signature` (9) |
-| The token says `v2`; a signature whose last character has unused bits set | `bad_token` (2) |
+| The token says `v2`, run with `versions: ["v1"]` (rev C); a signature whose last character has unused bits set | `bad_token` (2) |
 | Signed by the pinned key, but spelled another way: duplicate key, reordered, pretty-printed, respelled number, an escaped character | `not_canonical` (5) |
 | Signed with an unknown key, a missing key, or an unknown key inside `request` | `bad_keys` (3) |
 | Signed with a non-hex `body_sha256`, an uppercase hash, a mixed-case payer, a string `issued_at`, `USDC` as the asset, or a prefixed settlement reference | `bad_field:...` (6) |
@@ -276,13 +284,115 @@ The 54 cases:
 | Stream with only today's digest comment, or with the receipt as a named event | `no_receipt` (2) |
 | Stream with a wrong byte count, the two comments in the other order, or cut inside the receipt | `bad_sse_trailer` (3) |
 
-One stream case, a changed body character, is among the `mismatch` cases. The generator also sends the reference
+One stream case, a changed body character, is among the `mismatch` cases.
+
+Rev C changed one thing in this file: the `version_v2` case now carries `with.versions: ["v1"]`. A rev B verifier
+ignores that and answers `bad_token` as before. A rev C verifier that also accepts `v2` reads that token as `v2`,
+checks it under the `v2` domain, and answers `bad_signature`, because it was signed under the `v1` domain.
+Every other case, and every verdict, is unchanged. The generator also sends the reference
 31 malformed inputs (wrong types, empty, oversized); none throws.
 
 Run on Node v24.22.1. Cross-checked in Python 3 with `cryptography` 46.0.5: both valid signatures verify, both
 hashes match, and the payload text built with one format string equals the signed text. A verifier written in
 Python from this text and the vectors alone gets 54 of 54. outbid's `test/receipt-v1.test.js` runs all 54
 against `src/receipt-v1.mjs` and reproduces both tokens byte for byte.
+
+## v2: Solana
+
+`v1` is EVM only, and its formats cannot hold a Solana settlement: Solana keys and signatures are base58, which is
+case-sensitive, so `v1`'s lowercasing would change them. `v2` is `v1` with one difference: the `network` value
+decides the formats of `payer`, `payee`, `asset` and `settlement_ref`.
+
+### Wire format
+
+```
+Outbid-Receipt: v2.<payload_b64url>.<signature_b64url>
+```
+
+The same twelve keys in the same order, the same one spelling, the same header, the same SSE trailer
+(`: outbid-receipt=v2....`) and the same keys file. The signature is over
+`OUTBID:DELIVERY_RECEIPT_V2.<payload_b64url>`. A `v1` signature never verifies as `v2` or the other way round,
+because the domains differ.
+
+### Formats
+
+On an `eip155:` network, `v2` uses exactly the `v1` formats. On Solana:
+
+| Key | Format | Where outbid has it |
+|---|---|---|
+| `network` | `solana:` + 32 base58 characters (CAIP-2: the start of the genesis hash) | `s.network ?? matched.network`. Mainnet is `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`, devnet `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`. The x402 v1 names `solana` and `solana-devnet` are never signed: outbid writes their CAIP-2 ids |
+| `payer` | base58 of a 32-byte public key | `s.payer ?? v.payer`: the transfer authority, the wallet that signed the payment |
+| `payee` | base58 of a 32-byte public key | `matched.payTo`: the wallet in the payment requirement. The tokens go to that wallet's token account for `asset`, which the receipt does not name |
+| `asset` | base58 of a 32-byte public key | the `asset` of the accepted requirement: the mint, for example `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` for USDC |
+| `settlement_ref` | base58 of a 64-byte signature | `s.transaction`: the transaction signature |
+
+Base58 here is the Bitcoin alphabet that Solana uses. A value has its format only if it decodes to exactly that
+many bytes and encodes back to exactly the same text, so a lowercased key, an extra leading `1` (a zero byte) or a
+32-byte value where a 64-byte one belongs is refused. Base58 values are signed exactly as reported, never changed
+in letter case. Any other network is refused in `v2` too [`bad_field:network`].
+
+The payload text of the `v2` test vector (a 992-byte header value; the token is `non_stream.token` in the file):
+
+```
+{"iss":"https://outbid.example","kid":"test-vector-key-1","issued_at":1795392000,"request":{"method":"POST","path":"/v1/chat/completions","sha256":"cf35857f796beccaa3b7716f390fec7134a029b4a90c7cdf2b6a619adf5043a4"},"network":"solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp","payer":"HugZcDYxFPR2TX8mSvjWx7SgXhVUJZ4dRPuh1jwhNU5W","payee":"BEchTF7Wfi7Cn691GrdRU7Vdgfc4a2oohBaUFrVMEmML","asset":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","amount_atomic":"1500","settlement_ref":"5J8wcxdHavvMRMvWBtyGyHpeUq8AiXuCdB7krMJqY6XEAqh49MzsC8mdzL6tFUhnrees41YiVG2FHT4jvp78Zv3m","resolved_model":"paid/model-a","body_sha256":"578450fb4106a716c230cdfab6fde424a157d27693ee0760471bf92cd4796ecc"}
+```
+
+### Verifying
+
+The six steps are the same, with three differences:
+
+1. Step 1 accepts `v2` as well as `v1`, if the caller accepts `v2`. The reference's `versions` option says
+   which: the default is `["v1", "v2"]`, and `["v1"]` behaves exactly like a rev B verifier.
+2. Step 2 uses the domain of the token's version.
+3. In step 3 a `v1` token must be on `eip155:` and a `v2` token on `eip155:` or `solana:`; the network picks
+   the formats. In step 5, the buyer's `payer`, `payee`, `asset` and `settlement_ref` are lowercased only on
+   `eip155:`. On Solana they are compared exactly as the buyer holds them, which is how its wallet,
+   the payment requirement and `PAYMENT-RESPONSE` write them.
+
+No reason name is new. A verifier also returns the version it verified.
+
+### When it is issued
+
+Exactly the rules for `v1`, applied to a settlement whose network is `solana:`. An issuer that issues `v2` signs
+Base settlements as `v1`, not `v2`, so a buyer that knows only `v1` sees no change on Base. outbid issues `v2`
+only when `OUTBID_RECEIPT_V2_SVM=1`; without it a Solana settlement is `skipped:not_evm`, as in rev B. A Solana
+settlement with a missing payer or a value that is not base58 of the right length gets no receipt
+(`receipt: "bad_field:<key>"`), and the `200` goes out as without receipts.
+
+### Backward compatibility
+
+- Base receipts, their tokens and the 54 `v1` vectors are unchanged.
+- A rev B verifier refuses a `v2` token as `bad_token`, so a Solana receipt can never pass one by mistake. Such a
+  buyer just has no verified receipt for a Solana payment, as before.
+- The keys file is unchanged: one key signs both versions.
+- The only visible change in the reference is the reason for a token that says `v2` but was signed under the
+  `v1` domain: `bad_signature` where rev B said `bad_token`. Both refuse it.
+
+### v2 test vectors
+
+`vectors/receipt-vectors-v2.json`, the same layout and test keys as the `v1` file. `with.versions` sets the
+verifier's `versions` option for a case. The 33 cases:
+
+| What is wrong | Verdict |
+|---|---|
+| Nothing: Solana non-stream; Solana stream; second pinned key; devnet; `v2` on Base; `v2` on Base with hex expectations in upper case | ok (6) |
+| One payload character or one signature character changed; the wrong pinned key; `v2` signed under the `v1` domain; a `v2` signature relabelled `v1` | `bad_signature` (5) |
+| The token says `v3`; a `v1`-only verifier given a `v2` token | `bad_token` (2) |
+| Signed under `v2` but pretty-printed | `not_canonical` (1) |
+| A `v1` token with Solana values; network `solana` (the legacy name) or `tempo:4217`; a `0x` payer, a lowercased payer, an extra leading `1` on the payee, a 31-byte payee, `USDC` as the asset, a 32-byte or `0x` settlement reference on Solana; a base58 payer on Base | `bad_field:...` (11) |
+| The buyer's payer in other letter case (on Solana, another key); another payee, network, asset, amount, settlement or body; a stream with one body byte changed | `mismatch:...` (8) |
+
+`npm/test.mjs` runs both files, and the `v1` file a second time with `versions: ["v1"]`. outbid's
+`test/receipt-v1.test.js` runs both files and reproduces both `v2` tokens byte for byte.
+
+### Not covered by v2
+
+- The payee's token account. A buyer that wants to see the transfer on chain derives it from `payee` and
+  `asset`, or reads it from the transaction.
+- Finality. `settlement_ref` names the transaction the facilitator reported as settled; the receipt does not say
+  at which commitment.
+- Token-2022 transfer fees. `amount_atomic` is the amount the payer was asked for, not what arrived after a fee.
+- The Tempo rail and `/v1/session/chat/completions`, as in `v1`.
 
 ## What it proves, and what it does not
 
@@ -311,6 +421,11 @@ No dependency is added.
   `X-Outbid-Body-SHA256`), or adds the trailer line on a stream that finished normally; all four names are in the
   CORS expose list of every such response.
 - `skill/SKILL.md`: a "Delivery receipts (v1)" paragraph. The OpenAPI template is unchanged.
+- `v2` (rev C): `signReceipt(fields, key, version)` and the loader's `sign(fields, version)` take `"v1"` (the
+  default) or `"v2"`. `receiptPlan()` in `src/map-infer/paid.mjs` picks the version: `eip155:` is `v1` as before;
+  `solana:` is `v2` only when `OUTBID_RECEIPT_V2_SVM=1`, else `skipped:not_evm` as before. Base58 values are
+  signed exactly as reported; a legacy name (`solana`, `solana-devnet`) becomes its CAIP-2 id. The same key signs
+  both versions, so the key file does not change.
 - Tests: the 54 vectors and token reproduction; loader off and malformed cases, seed never
   logged; Base-paid JSON 200 and stream receipts verified against the bytes received and the 402's accept;
   `solana:` settlement, a non-hash settlement reference, and the Tempo rail get none with the `200` intact;
@@ -321,7 +436,13 @@ No dependency is added.
 - The Tempo rail on a real settlement (see When it is issued); it is skipped until then.
 - `asset` from a live facilitator: the tests take it from the 402's `accepts[]`, as a buyer would.
 - A compressed request body end to end.
+- `v2` against a real Solana settlement. The `v2` fields follow the settle response of `@x402/svm` 2.23.0's
+  exact scheme (`transaction`, `network`, `payer`, and no amount, so `amount_atomic` is the requirement's
+  amount); a live Solana-paid answer from outbid.sh has not been checked yet.
 
 ## Open questions
 
 1. Signing the Tempo rail once a real Tempo-paid settlement shows its Base leg.
+2. Turning `v2` on (`OUTBID_RECEIPT_V2_SVM=1`) after one real Solana-paid answer on outbid.sh has been checked
+   against the reference, as the Base fixture was.
+3. Whether a later version should also name the payee's token account on Solana (see "v2: Solana").

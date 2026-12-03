@@ -1,4 +1,4 @@
-// Runs every case in receipt-vectors.json, the live fixture, and the fetch wrapper. node --test test.mjs
+// Runs every case in receipt-vectors.json and receipt-vectors-v2.json, the live fixture, and the fetch wrapper. node --test test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -6,21 +6,22 @@ import { verifyReceipt, splitSseReceipt, withReceiptVerification, KEYS_PATH } fr
 
 const dir = new URL(process.env.RECEIPT_VECTORS_DIR ? 'file://' + process.env.RECEIPT_VECTORS_DIR.replace(/\/?$/, '/') : '../vectors/', import.meta.url);
 const V = JSON.parse(readFileSync(new URL('receipt-vectors.json', dir), 'utf8'));
+const V2 = JSON.parse(readFileSync(new URL('receipt-vectors-v2.json', dir), 'utf8'));
 const F = JSON.parse(readFileSync(new URL('receipt-fixture-live-20261123.json', dir), 'utf8'));
 const utf8 = (s) => Buffer.from(s, 'utf8');
 
-function optsFor(c) {
-  const d = V.defaults, w = c.with || {};
+function optsFor(c, file = V) {
+  const d = file.defaults, w = c.with || {};
   const e = { ...d.expect, ...(w.expect || {}) };
   for (const k of w.expect_remove || []) delete e[k];
   return {
     keys: w.keys ?? d.keys, iss: w.iss ?? d.iss, now_seconds: w.now_seconds ?? d.now_seconds,
-    max_age_seconds: w.max_age_seconds ?? d.max_age_seconds, e,
+    max_age_seconds: w.max_age_seconds ?? d.max_age_seconds, e, ...(w.versions ? { versions: w.versions } : {}),
   };
 }
 
-function runCase(c) {
-  const { e, ...o } = optsFor(c);
+function runCase(c, file = V) {
+  const { e, ...o } = optsFor(c, file);
   let token = c.token, body = e.body_utf8 === undefined ? undefined : utf8(e.body_utf8);
   if (c.stream_utf8 !== undefined) {
     const s = splitSseReceipt(utf8(c.stream_utf8));
@@ -37,6 +38,25 @@ test('vector file has 54 cases', () => assert.equal(V.cases.length, 54));
 for (const c of V.cases) {
   test('vector ' + c.name, () => {
     const r = runCase(c);
+    if (c.expected.ok) assert.equal(r.ok, true, JSON.stringify(r));
+    else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
+  });
+}
+
+// A rev B verifier is a rev C verifier set to v1 only: every v1 vector gives the same verdict that way.
+for (const c of V.cases) {
+  test('vector ' + c.name + ' (versions ["v1"])', () => {
+    const r = runCase({ ...c, with: { ...(c.with || {}), versions: ['v1'] } });
+    if (c.expected.ok) assert.equal(r.ok, true, JSON.stringify(r));
+    else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
+  });
+}
+
+test('v2 vector file has 33 cases', () => assert.equal(V2.cases.length, 33));
+
+for (const c of V2.cases) {
+  test('v2 vector ' + c.name, () => {
+    const r = runCase(c, V2);
     if (c.expected.ok) assert.equal(r.ok, true, JSON.stringify(r));
     else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
   });
@@ -167,4 +187,64 @@ test('wrapper: SSE with digest comment only is no_receipt', async () => {
   const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: V.sse.request_body_utf8 });
   assert.equal(await res.text(), s);
   assert.deepEqual(await res.receiptReady, { ok: false, reason: 'no_receipt' });
+});
+
+// --- Solana (v2) through the wrapper ---------------------------------------
+const solOpts = (extra = {}) => {
+  const d = V2.defaults;
+  return { keys: d.keys, iss: d.iss, maxAgeSeconds: d.max_age_seconds, now: () => d.now_seconds,
+    expect: { payee: d.expect.payee, asset: d.expect.asset, amount_atomic: d.expect.amount_atomic }, ...extra };
+};
+const solHeaders = (settlement, extra = {}) => ({
+  'payment-response': paymentResponse({ transaction: settlement, network: V2.defaults.expect.network, payer: V2.defaults.expect.payer }), ...extra,
+});
+
+test('wrapper: Solana JSON receipt ok from PAYMENT-RESPONSE', async () => {
+  const h = solHeaders(V2.non_stream.receipt.settlement_ref, { 'content-type': 'application/json', 'outbid-receipt': V2.non_stream.token });
+  const f = withReceiptVerification(mockFetch(200, h, V2.non_stream.response_body_utf8), solOpts());
+  const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: V2.non_stream.request_body_utf8 });
+  assert.deepEqual(res.receipt, { ok: true, reason: null, kid: 'test-vector-key-1' });
+  assert.equal(await res.text(), V2.non_stream.response_body_utf8);
+});
+
+test('wrapper: Solana SSE receipt ok after the stream ends', async () => {
+  const h = solHeaders(V2.sse.receipt.settlement_ref, { 'content-type': 'text/event-stream' });
+  const f = withReceiptVerification(mockFetch(200, h, V2.sse.stream_utf8), solOpts());
+  const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: V2.sse.request_body_utf8 });
+  assert.equal(await res.text(), V2.sse.stream_utf8);
+  const v = await res.receiptReady;
+  assert.equal(v.ok, true, JSON.stringify(v));
+});
+
+test('wrapper: Solana receipt for another transaction is a mismatch', async () => {
+  const other = V2.cases.find((c) => c.name === 'other_settlement').with.expect.settlement_ref;
+  const h = solHeaders(other, { 'content-type': 'application/json', 'outbid-receipt': V2.non_stream.token });
+  const f = withReceiptVerification(mockFetch(200, h, V2.non_stream.response_body_utf8), solOpts());
+  const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: V2.non_stream.request_body_utf8 });
+  assert.deepEqual(res.receipt, { ok: false, reason: 'mismatch:settlement_ref' });
+});
+
+test('wrapper: versions ["v1"] refuses a v2 receipt and still returns the body', async () => {
+  const h = solHeaders(V2.non_stream.receipt.settlement_ref, { 'content-type': 'application/json', 'outbid-receipt': V2.non_stream.token });
+  const f = withReceiptVerification(mockFetch(200, h, V2.non_stream.response_body_utf8), solOpts({ versions: ['v1'] }));
+  const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: V2.non_stream.request_body_utf8 });
+  assert.deepEqual(res.receipt, { ok: false, reason: 'bad_token' });
+  assert.equal(await res.text(), V2.non_stream.response_body_utf8);
+});
+
+test('wrapper: versions ["v1"] still verifies the live v1 fixture', async () => {
+  const f = withReceiptVerification(mockFetch(200, fixtureHeaders(), Buffer.from(F.expect.body_base64, 'base64')), { ...fixtureWrapperOpts(), versions: ['v1'] });
+  const res = await f('https://outbid.sh/v1/chat/completions', fixtureInit());
+  assert.deepEqual(res.receipt, { ok: true, reason: null, kid: F.result.kid });
+});
+
+test('signReceipt: v1 refuses Solana fields, v2 signs them', async () => {
+  const { signReceipt } = await import('./index.mjs');
+  const crypto = await import('node:crypto');
+  const seed = crypto.createHash('sha256').update(V2.test_keys[0].seed_text, 'ascii').digest();
+  const key = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+  assert.deepEqual(signReceipt(V2.non_stream.receipt, key), { ok: false, reason: 'bad_field:network' });
+  assert.deepEqual(signReceipt(V2.non_stream.receipt, key, 'v2'), { ok: true, token: V2.non_stream.token });
+  assert.deepEqual(signReceipt(V2.non_stream.receipt, key, 'v3'), { ok: false, reason: 'bad_version' });
+  assert.deepEqual(signReceipt(V.non_stream.receipt, key), { ok: true, token: V.non_stream.token });
 });

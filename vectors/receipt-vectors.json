@@ -22,7 +22,7 @@
    "retired_at": null
   }
  ],
- "how_to_run": "Each case is \"defaults\" with the case's \"with\" laid over it: with.keys, with.iss, with.now_seconds and with.max_age_seconds replace the default; with.expect is merged into defaults.expect key by key; with.expect_remove lists expectations to leave out. body_utf8 and request_body_utf8 are the UTF-8 bytes of the response body and request body. A case with \"token\" verifies that token against expect.body_utf8. A case with \"stream_utf8\" first splits the trailer off the stream, then verifies the receipt it carries against the bytes before the trailer. \"expected\" is the verdict: ok true, or ok false with the first reason in the order of the spec's verification steps.",
+ "how_to_run": "Each case is \"defaults\" with the case's \"with\" laid over it: with.keys, with.iss, with.now_seconds and with.max_age_seconds replace the default; with.expect is merged into defaults.expect key by key; with.expect_remove lists expectations to leave out. body_utf8 and request_body_utf8 are the UTF-8 bytes of the response body and request body. A case with \"token\" verifies that token against expect.body_utf8. A case with \"stream_utf8\" first splits the trailer off the stream, then verifies the receipt it carries against the bytes before the trailer. \"expected\" is the verdict: ok true, or ok false with the first reason in the order of the spec's verification steps. with.versions, where present, is the verifier's versions option for that case (spec rev C).",
  "defaults": {
   "keys": [
    {
@@ -277,8 +277,13 @@
   },
   {
    "name": "version_v2",
-   "what": "The token says v2.",
+   "what": "The token says v2. Run with versions [\"v1\"]: a rev B verifier, or a rev C one set to v1 only, refuses it as bad_token. (A rev C verifier that accepts v2 checks the signature under the v2 domain and refuses this v1-signed token as bad_signature; see receipt-vectors-v2.json.)",
    "token": "v2.eyJpc3MiOiJodHRwczovL291dGJpZC5leGFtcGxlIiwia2lkIjoidGVzdC12ZWN0b3Ita2V5LTEiLCJpc3N1ZWRfYXQiOjE3OTUzOTIwMDAsInJlcXVlc3QiOnsibWV0aG9kIjoiUE9TVCIsInBhdGgiOiIvdjEvY2hhdC9jb21wbGV0aW9ucyIsInNoYTI1NiI6ImNmMzU4NTdmNzk2YmVjY2FhM2I3NzE2ZjM5MGZlYzcxMzRhMDI5YjRhOTBjN2NkZjJiNmE2MTlhZGY1MDQzYTQifSwibmV0d29yayI6ImVpcDE1NTo4NDUzIiwicGF5ZXIiOiIweDExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJwYXllZSI6IjB4MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsImFzc2V0IjoiMHg4MzM1ODlmY2Q2ZWRiNmUwOGY0YzdjMzJkNGY3MWI1NGJkYTAyOTEzIiwiYW1vdW50X2F0b21pYyI6IjE1MDAiLCJzZXR0bGVtZW50X3JlZiI6IjB4YWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsInJlc29sdmVkX21vZGVsIjoicGFpZC9tb2RlbC1hIiwiYm9keV9zaGEyNTYiOiI1Nzg0NTBmYjQxMDZhNzE2YzIzMGNkZmFiNmZkZTQyNGExNTdkMjc2OTNlZTA3NjA0NzFiZjkyY2Q0Nzk2ZWNjIn0.0S2adC4dhNMcBcsmR_Dn5xbmyOdHP5UfgM2ylrKHVTEzoRqI1OYQX8sgQ9HsP908V6pY7uIGsKV1ePlRjPUvAw",
+   "with": {
+    "versions": [
+     "v1"
+    ]
+   },
    "expected": {
     "ok": false,
     "reason": "bad_token"

@@ -1,6 +1,7 @@
-# Outbid-Receipt v1
+# Outbid-Receipt
 
-A seller-signed delivery receipt for x402-paid HTTP answers. The header is `Outbid-Receipt`
+A seller-signed delivery receipt for x402-paid HTTP answers. `v1` covers Base and other EVM payments. `v2` (spec
+rev C, 2026-12-03) is the same receipt for Solana payments; Base receipts stay `v1`. The header is `Outbid-Receipt`
 and the key path is `/.well-known/outbid-receipt-keys.json`; the older names work as aliases until 2027-01-31
 (see the note at the end).
 
@@ -29,13 +30,14 @@ is disputed.
    your own configuration, together with `iss`. Never fetch keys because a receipt arrived.
 2. JSON answers carry the token in the `Outbid-Receipt` response header (read it first; fall back to
    `X-Outbid-Receipt` only when it is absent, see Aliases). Streams carry it as the last SSE
-   comment, `: outbid-receipt=v1....`, directly after the `: outbid-sha256=<hex> bytes=<n>` comment; the signed
+   comment, `: outbid-receipt=v1....` (or `v2....`), directly after the `: outbid-sha256=<hex> bytes=<n>` comment; the signed
    body is the first `n` bytes of the stream.
-3. Verify the signature over `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>` before parsing anything, then the one
+3. Verify the signature over `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>` (`..._V2.` for a `v2` token) before parsing anything, then the one
    spelling of the payload, the issuer and key validity, then every field against what you know: your request
    bytes, the response bytes, your payer address, the payment requirement you signed (payee, asset, amount), the
    settlement transaction, the model you named, and your own age limit. A value you do not supply is refused as
-   `missing_expectation:<name>`, never passed.
+   `missing_expectation:<name>`, never passed. On Solana (`v2`) the payer, payee, mint and transaction signature
+   are base58 and compared exactly as you hold them; on EVM, hex is compared without letter case.
 
 The full rules and reason names are in [SPEC.md](SPEC.md). `reference/receipt-ref.mjs` is a reference signer and
 verifier using `node:crypto` only:
@@ -43,14 +45,16 @@ verifier using `node:crypto` only:
 ```js
 import { verifyReceipt, splitSseReceipt } from './reference/receipt-ref.mjs';
 const r = verifyReceipt(token, { keys, iss, expect, max_age_seconds: 300 });
-// { ok: true, receipt, kid } or { ok: false, reason }
+// { ok: true, receipt, kid, version } or { ok: false, reason }
+// versions: ['v1'] accepts only v1, exactly as a rev B verifier did. The default accepts v1 and v2.
 ```
 
 A zero-dependency npm verifier with a `fetch` wrapper ships as `outbid-receipt-verify` (https://www.npmjs.com/package/outbid-receipt-verify).
 
 ## Test vectors
 
-- `vectors/receipt-vectors.json`: 54 cases with inputs and expected verdicts, for a verifier in any language.
+- `vectors/receipt-vectors.json`: 54 `v1` cases with inputs and expected verdicts, for a verifier in any language.
+- `vectors/receipt-vectors-v2.json`: 33 `v2` cases, mostly Solana, with the same test keys and layout.
   TEST KEYS ONLY: each private seed is the SHA-256 of a sentence given in the file, so it is public by
   construction. Never pin these keys. The issuer is the reserved name `https://outbid.example`.
 - `vectors/receipt-fixture-live-20261123.json`: one real receipt from `https://outbid.sh`, 2026-11-23T04:40:51Z,
