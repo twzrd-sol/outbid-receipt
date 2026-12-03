@@ -37,10 +37,14 @@ is disputed.
    settlement transaction, the model you named, and your own age limit. A value you do not supply is refused as
    `missing_expectation:<name>`, never passed.
 
-The proposed v2 uses `OUTBID:DELIVERY_RECEIPT_V2` and preserves Solana base58
-values exactly. Outbid continues to issue v1 for Base; Solana v2 is gated off
-by default. Use `verifyReceiptV2` and `splitSseReceiptV2` for v2, or the npm
-fetch wrapper, which selects the verifier from the token version.
+v2 is the same statement for Solana payments: it is signed over `OUTBID:DELIVERY_RECEIPT_V2` and preserves Solana
+base58 values exactly. Since 2026-12-03 `https://outbid.sh` issues v2 for Solana payments and keeps issuing v1 for
+Base. A Solana answer gets a receipt only when the facilitator's payment verification named the payer (the wallet
+that owns the source token account); otherwise the `200` goes out without one. Use `verifyReceiptV2` and
+`splitSseReceiptV2` for v2, or the `fetch` wrapper in `outbid-receipt-verify` 0.2.0 or later, which selects the
+verifier from the token version. A v1-only verifier refuses a v2 receipt (`bad_token` on a header,
+`bad_sse_trailer` on a stream), so upgrade to read it. So far v2 has been checked on a live payment for a JSON
+answer only (one house payment, 0.001 USDC on Solana mainnet, 2026-12-03), not for a stream.
 
 The full rules and reason names are in [SPEC.md](SPEC.md). `reference/receipt-ref.mjs` is a reference signer and
 verifier using `node:crypto` only:
