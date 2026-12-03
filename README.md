@@ -1,4 +1,4 @@
-# Outbid-Receipt v1
+# Outbid-Receipt
 
 A seller-signed delivery receipt for x402-paid HTTP answers. The header is `Outbid-Receipt`
 and the key path is `/.well-known/outbid-receipt-keys.json`; the older names work as aliases until 2027-01-31
@@ -37,6 +37,11 @@ is disputed.
    settlement transaction, the model you named, and your own age limit. A value you do not supply is refused as
    `missing_expectation:<name>`, never passed.
 
+The proposed v2 uses `OUTBID:DELIVERY_RECEIPT_V2` and preserves Solana base58
+values exactly. Outbid continues to issue v1 for Base; Solana v2 is gated off
+by default. Use `verifyReceiptV2` and `splitSseReceiptV2` for v2, or the npm
+fetch wrapper, which selects the verifier from the token version.
+
 The full rules and reason names are in [SPEC.md](SPEC.md). `reference/receipt-ref.mjs` is a reference signer and
 verifier using `node:crypto` only:
 
@@ -53,6 +58,7 @@ A zero-dependency npm verifier with a `fetch` wrapper ships as `outbid-receipt-v
 - `vectors/receipt-vectors.json`: 54 cases with inputs and expected verdicts, for a verifier in any language.
   TEST KEYS ONLY: each private seed is the SHA-256 of a sentence given in the file, so it is public by
   construction. Never pin these keys. The issuer is the reserved name `https://outbid.example`.
+- `vectors/receipt-vectors-v2.json`: 27 v2 cases, including Solana values and version/domain failures.
 - `vectors/receipt-fixture-live-20261123.json`: one real receipt from `https://outbid.sh`, 2026-11-23T04:40:51Z,
   with the key, request and response bytes needed to verify it. It is a house payment: 0.001 USDC on Base paid
   by the issuer's own wallet to test the feature. It is not customer traffic and not revenue.

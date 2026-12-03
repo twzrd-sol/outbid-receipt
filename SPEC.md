@@ -325,3 +325,78 @@ No dependency is added.
 ## Open questions
 
 1. Signing the Tempo rail once a real Tempo-paid settlement shows its Base leg.
+
+## Outbid-Receipt v2: the same statement on Solana (v1 unchanged)
+
+*v1 above is unchanged in every byte. v2 is for Solana-paid answers only; Base
+keeps v1. The wire format, the twelve keys in the same order, the one-spelling
+rule, the key `outbid-receipt-ed25519-v1`, the `Outbid-Receipt` header and the
+`: outbid-receipt=` SSE trailer are the same. A verifier checks the signature
+over the text exactly as sent before parsing, then rebuilds the one spelling.*
+
+- Token: `v2.<payload_b64url>.<signature_b64url>`, over the ASCII bytes of
+  `OUTBID:DELIVERY_RECEIPT_V2.<payload_b64url>` — a new domain, so a v2
+  signature can never read as a v1 receipt or the reverse.
+- When `network` starts `solana:`, `network` is `solana:` + 32 base58
+  characters (CAIP-2); `payer`, `payee` and `asset` are base58 that decodes
+  to exactly 32 bytes and re-encodes to the same text; `settlement_ref` is
+  base58 that decodes to exactly 64 bytes and re-encodes the same. Base58
+  values are signed exactly as the facilitator reports them, never
+  lowercased; only `0x` hex is lowercased, as in v1. The reference's
+  `b58decode`/`b58encode` are exported for a buyer in another language.
+- When `network` starts `eip155:`, the v1 formats apply. Outbid keeps sending
+  v1 for Base; v2 for Base can wait until v2 has real Solana traffic. Until
+  then the issuer refuses to sign v2 for a network that is not `solana:`, so
+  a Base payment has one receipt under an Outbid key: v1. A buyer who paid
+  on Base and calls `verifyReceipt` never accepts a `v2` token.
+- `payee` is `matched.payTo`, the owner wallet. The money lands in that
+  wallet's associated token account, which the receipt does not name; a
+  verifier derives it with `expectedTokenAccount(owner, mint, tokenProgram)`.
+  Pass the token program that owns the mint (for USDC the classic program,
+  `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`): the helper derives an
+  address for any 32-byte key and does not check that it is a token program.
+  `verifyReceiptV2` compares the wallet only; where the money landed is a
+  chain read the buyer makes with `settlement_ref`.
+- `payer` is the token authority the facilitator verified: the wallet that
+  owns the source token account. The issuer takes this key from its
+  facilitator's verify answer and does not parse the transaction itself. The
+  facilitator's fee payer signs every Solana transaction too and is never the
+  payer; the issuer's check covers the one fee payer its 402 offered. When
+  verification named no payer, when the settle response names a key other
+  than the verified one, or when the payer is the fee payer the 402 offered,
+  no receipt is issued (access log `receipt: "bad_field:payer"`) and the
+  `200` goes out as without receipts.
+- `network` in a receipt is always the CAIP-2 id. A facilitator may still
+  report the x402 v1 names `solana` or `solana-devnet`: the issuer maps
+  them before signing, and the npm fetch wrapper maps them when it reads the
+  payment response. `verifyReceiptV2` compares the buyer's value exactly.
+  The issuer signs the network its 402 offered, so a deployment set to devnet
+  signs the devnet id and a buyer who expects mainnet gets `mismatch:network`.
+  The buyer supplies the network it paid on: the npm fetch wrapper takes it
+  from the seller's payment response, which is not signed, when the buyer
+  passes none.
+- The v1 text above still describes the v1 issuer and `verifyReceipt`: with
+  `OUTBID_RECEIPT_V2_SVM` unset a Solana settlement gets no receipt
+  (`skipped:not_evm`), and `verifyReceipt` answers `bad_token` for a `v2`
+  token. v2 changes neither.
+- `asset` is scoped to the assets outbid's 402 already offers on Solana
+  (USDC on the classic token program). Token-2022 mints with transfer fees
+  or hooks, the Tempo rail and `/v1/session/chat/completions` stay out.
+  `amount_atomic` is the amount the facilitator reported as settled, or the
+  quoted amount when it reported none, as in v1. The issuer does not read
+  the chain: for a mint with a transfer fee that is not the amount received.
+- A buyer still running a v1-only verifier gets `bad_token` on a Solana
+  header (the `version_v2` vector) or `bad_sse_trailer` on a stream: no
+  verified receipt, exactly what that buyer gets today. Nothing breaks; the
+  buyer upgrades to see the new receipt.
+- Verifying v2 is the v1 steps with three changes: step 1 accepts `v2` and
+  picks the V2 domain; step 3 tests the four fields against the format set
+  that `network` selects; step 5 compares Solana addresses and the signature
+  exactly. Reasons are unchanged: a bad base58 value is `bad_field:<key>`, a
+  different one is `mismatch:<key>`.
+- `vectors/receipt-vectors-v2.json`: 27 cases (valid Solana header and
+  stream, each base58 field malformed, wrong case, wrong byte length, a v2
+  payload under the V1 domain, a v1 payload under V2). The 54 v1 vectors
+  stay byte for byte and keep passing; `verifyReceipt` stays v1-only and
+  `verifyReceiptV2` / `splitSseReceiptV2` are the v2 entry points. The npm
+  fetch wrapper chooses the verifier from the receipt version.
