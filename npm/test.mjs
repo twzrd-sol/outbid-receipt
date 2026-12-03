@@ -2,11 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { verifyReceipt, splitSseReceipt, withReceiptVerification, KEYS_PATH } from './index.mjs';
+import crypto from 'node:crypto';
+import { verifyReceipt, verifyReceiptV2, signReceiptV2, splitSseReceipt, splitSseReceiptV2, withReceiptVerification, expectedTokenAccount, KEYS_PATH } from './index.mjs';
 
 const dir = new URL(process.env.RECEIPT_VECTORS_DIR ? 'file://' + process.env.RECEIPT_VECTORS_DIR.replace(/\/?$/, '/') : '../vectors/', import.meta.url);
 const V = JSON.parse(readFileSync(new URL('receipt-vectors.json', dir), 'utf8'));
 const F = JSON.parse(readFileSync(new URL('receipt-fixture-live-20261123.json', dir), 'utf8'));
+const V2 = JSON.parse(readFileSync(new URL('receipt-vectors-v2.json', dir), 'utf8'));
 const utf8 = (s) => Buffer.from(s, 'utf8');
 
 function optsFor(c) {
@@ -41,6 +43,79 @@ for (const c of V.cases) {
     else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
   });
 }
+
+// --- v2 (Solana) vectors ---------------------------------------------------
+function runCaseV2(c) {
+  const d = V2.defaults, w = c.with || {};
+  const e = { ...d.expect, ...(w.expect || {}) };
+  let token = c.token, body = e.body_utf8 === undefined ? undefined : utf8(e.body_utf8);
+  if (c.stream_utf8 !== undefined) {
+    const s = splitSseReceiptV2(utf8(c.stream_utf8));
+    if (!s.ok) return s;
+    token = s.token; body = s.body;
+  }
+  const expect = { body, request_body: e.request_body_utf8 === undefined ? undefined : utf8(e.request_body_utf8) };
+  for (const k of ['method', 'path', 'network', 'payer', 'payee', 'asset', 'amount_atomic', 'settlement_ref', 'model']) expect[k] = e[k];
+  if (c.v1) return verifyReceipt(token, { keys: w.keys ?? d.keys, iss: w.iss ?? d.iss, now_seconds: w.now_seconds ?? d.now_seconds, max_age_seconds: w.max_age_seconds ?? d.max_age_seconds, expect });
+  return verifyReceiptV2(token, { keys: w.keys ?? d.keys, iss: w.iss ?? d.iss, now_seconds: w.now_seconds ?? d.now_seconds, max_age_seconds: w.max_age_seconds ?? d.max_age_seconds, expect });
+}
+
+test('v2 vector file has 27 cases', () => assert.equal(V2.cases.length, 27));
+
+for (const c of V2.cases) {
+  test('v2 vector ' + c.name, () => {
+    const r = runCaseV2(c);
+    if (c.expected.ok) assert.equal(r.ok, true, JSON.stringify(r));
+    else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
+  });
+}
+
+test('expectedTokenAccount is deterministic, distinct per owner, and rejects bad keys', () => {
+  const d = V2.defaults.expect;
+  const ata = expectedTokenAccount(d.payee, d.asset, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+  assert.equal(ata, expectedTokenAccount(d.payee, d.asset, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'));
+  assert.notEqual(ata, expectedTokenAccount(d.payer, d.asset, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'));
+  assert.throws(() => expectedTokenAccount('0x1234', d.asset, 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'));
+});
+
+test('associated token account matches Solana SDK derivation', () => {
+  assert.equal(expectedTokenAccount('J2h49Qf8P4kttEUbhkUPdv2zHAXE6pA7QQ2gN65dhEYv', 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'), '3tD7BaYApmBMWr1ayyiKYq4N4fyHPMqZVxmRzVWtRVsc');
+});
+
+test('v2 accepts EVM formats and compares hex case insensitively', () => {
+  const seed = crypto.createHash('sha256').update(V.test_keys[0].seed_text).digest();
+  const key = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+  const s = signReceiptV2(V.non_stream.receipt, key);
+  assert.equal(s.ok, true, s.reason);
+  const { e, ...opts } = optsFor({});
+  const expect = { ...e, body: utf8(e.body_utf8), request_body: utf8(e.request_body_utf8), payer: e.payer.toUpperCase().replace('0X', '0x') };
+  assert.equal(verifyReceiptV2(s.token, { ...opts, expect }).ok, true);
+});
+
+test('fetch wrapper verifies a Solana v2 receipt', async () => {
+  const d = V2.defaults, e = d.expect, token = V2.cases.find((c) => c.name === 'v2_valid_header').token;
+  const payment = Buffer.from(JSON.stringify({ success: true, transaction: e.settlement_ref, network: e.network, payer: e.payer })).toString('base64');
+  const f = withReceiptVerification(mockFetch(200, { 'content-type': 'application/json', 'outbid-receipt': token, 'payment-response': payment }, e.body_utf8), {
+    keys: d.keys, iss: d.iss, maxAgeSeconds: d.max_age_seconds, now: () => d.now_seconds,
+    expect: { payee: e.payee, asset: e.asset, amount_atomic: e.amount_atomic },
+  });
+  const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: e.request_body_utf8 });
+  assert.equal(res.receipt.ok, true, JSON.stringify(res.receipt));
+});
+
+test('fetch wrapper verifies a Solana v2 stream', async () => {
+  const d = V2.defaults, e = d.expect, c = V2.cases.find((v) => v.name === 'v2_valid_stream');
+  const payment = Buffer.from(JSON.stringify({ success: true, transaction: e.settlement_ref, network: e.network, payer: e.payer })).toString('base64');
+  const f = withReceiptVerification(mockFetch(200, { 'content-type': 'text/event-stream', 'payment-response': payment }, c.stream_utf8), {
+    keys: d.keys, iss: d.iss, maxAgeSeconds: d.max_age_seconds, now: () => d.now_seconds,
+    expect: { payee: e.payee, asset: e.asset, amount_atomic: e.amount_atomic },
+  });
+  const res = await f('https://outbid.example/v1/chat/completions', { method: 'POST', body: e.request_body_utf8 });
+  assert.equal(res.receipt.reason, 'pending');
+  assert.equal(await res.text(), c.stream_utf8);
+  const verified = await res.receiptReady;
+  assert.equal(verified.ok, true, JSON.stringify(verified));
+});
 
 const fixtureExpect = () => ({
   body: Buffer.from(F.expect.body_base64, 'base64'), request_body: utf8(F.expect.request_body_utf8),

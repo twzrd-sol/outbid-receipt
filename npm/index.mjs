@@ -1,10 +1,11 @@
-// outbid-receipt-verify: zero-dependency verifier for Outbid-Receipt v1 (spec rev B).
-// The verifier section is receipt-ref.mjs from the spec folder, unchanged except this header.
-// verifyReceipt() and splitSseReceipt() answer { ok: false, reason } on any input and never throw.
-// verifyReceipt() and splitSseReceipt() answer { ok: false, reason } on any input and never throw.
+// outbid-receipt-verify: zero-dependency verifier for Outbid-Receipt v1 and v2.
+// Verifiers return { ok: false, reason } on invalid input and never throw.
 import crypto from 'node:crypto';
 
 export const DOMAIN = 'OUTBID:DELIVERY_RECEIPT_V1';
+export const DOMAIN_V2 = 'OUTBID:DELIVERY_RECEIPT_V2';
+export const DOMAINS = { v1: DOMAIN, v2: DOMAIN_V2 };
+export const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 // The issuer serves its public keys here, under iss: iss is exactly the https origin of this URL.
 // Alias until 2027-01-31: /.well-known/receipt-keys.json serves identical bytes.
 export const KEYS_PATH = '/.well-known/outbid-receipt-keys.json';
@@ -17,11 +18,71 @@ const str = (re) => (v) => typeof v === 'string' && re.test(v);
 const HEX64 = str(/^[0-9a-f]{64}$/);
 const ADDRESS = str(/^0x[0-9a-f]{40}$/);
 // [\x21\x23-\x5b\x5d-\x7e] is printable ASCII without space, " and \ : JSON writes such a string as itself.
+const EVM_NETWORK = str(/^eip155:[1-9][0-9]{0,31}$/);
+const SOLANA_NETWORK = str(/^solana:[1-9A-HJ-NP-Za-km-z]{32}$/);
+
+// Base58 for Solana values. Decoded bytes must be exactly the expected length
+// and re-encoding must return the same text, which is the one spelling:
+// a stray leading 1 adds a zero byte, a non-alphabet character fails to decode.
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function b58decode(text) {
+  if (typeof text !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]+$/.test(text)) throw new Error('base58 alphabet violation');
+  let zeros = 0;
+  while (zeros < text.length && text[zeros] === '1') zeros += 1;
+  const bytes = [];
+  for (const ch of text.slice(zeros)) {
+    let carry = B58.indexOf(ch);
+    for (let i = 0; i < bytes.length; i += 1) {
+      carry += 58 * bytes[i];
+      bytes[i] = carry % 256;
+      carry = Math.floor(carry / 256);
+    }
+    while (carry > 0) {
+      bytes.push(carry % 256);
+      carry = Math.floor(carry / 256);
+    }
+  }
+  const out = new Uint8Array(zeros + bytes.length);
+  for (let i = 0; i < bytes.length; i += 1) out[zeros + i] = bytes[bytes.length - 1 - i];
+  return out;
+}
+export function b58encode(bytes) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let zeros = 0;
+  while (zeros < input.length && input[zeros] === 0) zeros += 1;
+  const digits = [];
+  for (const b of input.slice(zeros)) {
+    let carry = b;
+    for (let i = 0; i < digits.length; i += 1) {
+      carry += 256 * digits[i];
+      digits[i] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let out = '1'.repeat(zeros);
+  for (let i = digits.length - 1; i >= 0; i -= 1) out += B58[digits[i]];
+  return out === '' ? '1' : out;
+}
+const isB58 = (text, byteLen) => {
+  if (typeof text !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,128}$/.test(text)) return false;
+  try {
+    const decoded = b58decode(text);
+    return decoded.length === byteLen && b58encode(decoded) === text;
+  } catch {
+    return false;
+  }
+};
+const isSolanaField = (text, byteLen) => isB58(text, byteLen);
+
 const FORMAT = {
   iss: str(/^https:\/\/[a-z0-9.-]{1,100}$/),
   kid: str(/^[a-z0-9-]{1,64}$/),
   issued_at: (v) => Number.isSafeInteger(v) && v >= 0,
-  network: str(/^eip155:[1-9][0-9]{0,31}$/),
+  network: EVM_NETWORK,
   payer: ADDRESS,
   payee: ADDRESS,
   asset: ADDRESS,
@@ -43,12 +104,98 @@ const no = (reason) => ({ ok: false, reason });
 const b64u = (b) => Buffer.from(b).toString('base64url');
 export const sha256Hex = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
+// Ed25519 curve check for program address derivation: a point is off-curve
+// when its y coordinate has no square root for x. Only used to find a PDA.
+const CURVE_P = 2n ** 255n - 19n;
+const modP = (a, m) => {
+  const r = a % m;
+  return r < 0n ? r + m : r;
+};
+function powMod(base, exp, mod) {
+  let result = 1n;
+  let b = modP(base, mod);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = (result * b) % mod;
+    b = (b * b) % mod;
+    e >>= 1n;
+  }
+  return result;
+}
+const CURVE_D = modP(-121665n * powMod(121666n, CURVE_P - 2n, CURVE_P), CURVE_P);
+function isOffCurve(bytes) {
+  if (bytes.length !== 32) return false;
+  let y = 0n;
+  for (let i = 0; i < 32; i += 1) y |= BigInt(bytes[i]) << BigInt(i * 8);
+  y &= (1n << 255n) - 1n;
+  const yy = y * y;
+  const rhs = modP(1n + CURVE_D * yy, CURVE_P);
+  const lhs = modP(yy - 1n, CURVE_P);
+  if (rhs === 0n) return true;
+  const x2 = modP(lhs * powMod(rhs, CURVE_P - 2n, CURVE_P), CURVE_P);
+  if (x2 === 0n && (bytes[31] & 128) !== 0) return true;
+  const legendre = powMod(x2, (CURVE_P - 1n) / 2n, CURVE_P);
+  return legendre !== 0n && legendre !== 1n;
+}
+function concatBytes(parts) {
+  const len = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const part of parts) {
+    out.set(part, off);
+    off += part.length;
+  }
+  return out;
+}
+function createProgramAddress(seeds, programId) {
+  const marker = new TextEncoder().encode('ProgramDerivedAddress');
+  for (let bump = 255; bump >= 0; bump -= 1) {
+    const hash = crypto.createHash('sha256').update(concatBytes([...seeds, new Uint8Array([bump]), programId, marker])).digest();
+    const bytes = new Uint8Array(hash);
+    if (isOffCurve(bytes)) return bytes;
+  }
+  throw new Error('cannot derive program address');
+}
+
+/**
+ * The associated token account for owner wallet, mint and token program,
+ * as base58. Throws on a value that is not a canonical 32-byte base58 key.
+ * The SPL derivation seeds are owner, token program, mint under the
+ * associated token program, whatever order the caller passes them in.
+ */
+export function expectedTokenAccount(owner, mint, tokenProgram) {
+  if (!isSolanaField(owner, 32) || !isSolanaField(mint, 32) || !isSolanaField(tokenProgram, 32)) {
+    throw new Error('owner, mint and tokenProgram must be canonical 32-byte base58');
+  }
+  const ata = createProgramAddress([b58decode(owner), b58decode(tokenProgram), b58decode(mint)], b58decode(ATA_PROGRAM));
+  return b58encode(ata);
+}
+
 /** null when r has exactly the v1 keys in the v1 formats, else the reason. */
 function fieldError(r) {
   if (!isObj(r) || Object.keys(r).length !== KEYS.length || !KEYS.every((k) => Object.hasOwn(r, k))) return 'bad_keys';
   const q = r.request;
   if (!isObj(q) || Object.keys(q).length !== REQUEST_KEYS.length || !REQUEST_KEYS.every((k) => Object.hasOwn(q, k))) return 'bad_keys';
   for (const k of KEYS) if (k !== 'request' && !FORMAT[k](r[k])) return 'bad_field:' + k;
+  for (const k of REQUEST_KEYS) if (!REQUEST_FORMAT[k](q[k])) return 'bad_field:request.' + k;
+  return null;
+}
+
+/** v2 fields: formats are selected by network. */
+const FORMAT_V2 = {
+  ...FORMAT,
+  network: SOLANA_NETWORK,
+  payer: (v) => isSolanaField(v, 32),
+  payee: (v) => isSolanaField(v, 32),
+  asset: (v) => isSolanaField(v, 32),
+  settlement_ref: (v) => isSolanaField(v, 64),
+};
+function fieldErrorV2(r) {
+  if (!isObj(r) || Object.keys(r).length !== KEYS.length || !KEYS.every((k) => Object.hasOwn(r, k))) return 'bad_keys';
+  const q = r.request;
+  if (!isObj(q) || Object.keys(q).length !== REQUEST_KEYS.length || !REQUEST_KEYS.every((k) => Object.hasOwn(q, k))) return 'bad_keys';
+  const format = SOLANA_NETWORK(r.network) ? FORMAT_V2 : FORMAT;
+  for (const k of KEYS) if (k !== 'request' && !format[k](r[k])) return 'bad_field:' + k;
   for (const k of REQUEST_KEYS) if (!REQUEST_FORMAT[k](q[k])) return 'bad_field:request.' + k;
   return null;
 }
@@ -76,6 +223,19 @@ export function signReceipt(fields, privateKey) {
   }
 }
 
+/** v2 signing: solana: fields under OUTBID:DELIVERY_RECEIPT_V2, same key and spelling. */
+export function signReceiptV2(fields, privateKey) {
+  try {
+    const bad = fieldErrorV2(fields);
+    if (bad) return no(bad);
+    const payload = b64u(canonicalPayload(fields));
+    const sig = crypto.sign(null, Buffer.from(DOMAIN_V2 + '.' + payload, 'ascii'), privateKey);
+    return { ok: true, token: 'v2.' + payload + '.' + b64u(sig) };
+  } catch {
+    return no('sign_failed');
+  }
+}
+
 const validKey = (k) => isObj(k) && FORMAT.kid(k.kid) && k.kty === 'OKP' && k.crv === 'Ed25519' && isStr(k.x) && /^[A-Za-z0-9_-]{43}$/.test(k.x);
 const publicKey = (x) => crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, Buffer.from(x, 'base64url')]), format: 'der', type: 'spki' });
 
@@ -91,6 +251,65 @@ export function verifyReceipt(token, opts) {
   } catch {
     return no('verifier_error');
   }
+}
+
+/** v2 verification: token version v2, domain OUTBID:DELIVERY_RECEIPT_V2, solana: formats. */
+export function verifyReceiptV2(token, opts) {
+  try {
+    return verifyV2(token, isObj(opts) ? opts : {});
+  } catch {
+    return no('verifier_error');
+  }
+}
+
+function verifyV2(token, { keys, iss, expect, max_age_seconds, now_seconds = Math.floor(Date.now() / 1000), max_future_seconds = 300 }) {
+  if (!isStr(token) || token.length > 6200) return no('bad_token');
+  const parts = token.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v2') return no('bad_token');
+  const [, payload, sigText] = parts;
+  if (!/^[A-Za-z0-9_-]{1,6000}$/.test(payload) || !/^[A-Za-z0-9_-]{86}$/.test(sigText)) return no('bad_token');
+  const payloadBytes = Buffer.from(payload, 'base64url');
+  const sig = Buffer.from(sigText, 'base64url');
+  if (payloadBytes.toString('base64url') !== payload || sig.toString('base64url') !== sigText) return no('bad_token');
+  if (!Array.isArray(keys) || keys.length === 0 || !keys.every(validKey)) return no('bad_pinned_keys');
+  const message = Buffer.from(DOMAIN_V2 + '.' + payload, 'ascii');
+  const key = keys.find((k) => crypto.verify(null, message, publicKey(k.x), sig));
+  if (!key) return no('bad_signature');
+  let r;
+  try { r = JSON.parse(payloadBytes.toString('utf8')); } catch { return no('bad_json'); }
+  if (!isObj(r)) return no('bad_json');
+  const bad = fieldErrorV2(r);
+  if (bad) return no(bad);
+  if (!Buffer.from(canonicalPayload(r), 'utf8').equals(payloadBytes)) return no('not_canonical');
+  if (r.kid !== key.kid) return no('mismatch:kid');
+  if (!FORMAT.iss(iss)) return no('missing_expectation:iss');
+  if (r.iss !== iss) return no('mismatch:iss');
+  if (Number.isSafeInteger(key.not_before) && r.issued_at < key.not_before) return no('key_not_valid_at_issued_at');
+  if (Number.isSafeInteger(key.retired_at) && r.issued_at >= key.retired_at) return no('key_not_valid_at_issued_at');
+  const e = isObj(expect) ? expect : {};
+  const need = { body: isBytes, request_body: isBytes, method: isStr, path: isStr, network: isStr, payer: isStr, payee: isStr, asset: isStr, amount_atomic: isStr, settlement_ref: isStr, model: isStr };
+  for (const [name, test] of Object.entries(need)) if (!test(e[name])) return no('missing_expectation:' + name);
+  if (!Number.isSafeInteger(max_age_seconds) || max_age_seconds < 0) return no('missing_expectation:max_age_seconds');
+  if (!Number.isSafeInteger(now_seconds)) return no('missing_expectation:now_seconds');
+  // Base58 is case-sensitive; only EVM hex is normalized.
+  const normalize = r.network.startsWith('eip155:') ? (v) => v.toLowerCase() : (v) => v;
+  const checks = [
+    ['body_sha256', sha256Hex(e.body), r.body_sha256],
+    ['request.method', e.method, r.request.method],
+    ['request.path', e.path, r.request.path],
+    ['request.sha256', sha256Hex(e.request_body), r.request.sha256],
+    ['network', e.network, r.network],
+    ['payer', normalize(e.payer), r.payer],
+    ['payee', normalize(e.payee), r.payee],
+    ['asset', normalize(e.asset), r.asset],
+    ['amount_atomic', e.amount_atomic, r.amount_atomic],
+    ['settlement_ref', normalize(e.settlement_ref), r.settlement_ref],
+    ['resolved_model', e.model, r.resolved_model],
+  ];
+  for (const [name, want, got] of checks) if (want !== got) return no('mismatch:' + name);
+  if (r.issued_at - now_seconds > max_future_seconds) return no('issued_in_future');
+  if (now_seconds - r.issued_at > max_age_seconds) return no('too_old');
+  return { ok: true, receipt: r, kid: key.kid };
 }
 
 function verify(token, { keys, iss, expect, max_age_seconds, now_seconds = Math.floor(Date.now() / 1000), max_future_seconds = 300 }) {
@@ -153,6 +372,7 @@ function verify(token, { keys, iss, expect, max_age_seconds, now_seconds = Math.
 }
 
 const TRAILER = /^: outbid-sha256=([0-9a-f]{64}) bytes=(0|[1-9][0-9]{0,15})\n: outbid-receipt=(v1\.[A-Za-z0-9_-]{1,6000}\.[A-Za-z0-9_-]{86})\n\n$/;
+const TRAILER_V2 = /^: outbid-sha256=([0-9a-f]{64}) bytes=(0|[1-9][0-9]{0,15})\n: outbid-receipt=(v2\.[A-Za-z0-9_-]{1,6000}\.[A-Za-z0-9_-]{86})\n\n$/;
 
 /** The last write of a paid stream: the digest comment outbid sends today, then the receipt comment. */
 export function sseTrailer(body, token) {
@@ -169,6 +389,23 @@ export function splitSseReceipt(stream) {
     const at = buf.lastIndexOf(': outbid-sha256=', receiptAt);
     if (at < 0) return no('bad_sse_trailer');
     const m = TRAILER.exec(buf.subarray(at).toString('latin1'));
+    if (!m || Number(m[2]) !== at) return no('bad_sse_trailer');
+    return { ok: true, body: buf.subarray(0, at), digest: m[1], token: m[3] };
+  } catch {
+    return no('bad_sse_trailer');
+  }
+}
+
+/** v2 streams: the receipt comment carries a v2 token. */
+export function splitSseReceiptV2(stream) {
+  try {
+    if (!isBytes(stream)) return no('bad_sse_trailer');
+    const buf = Buffer.from(stream.buffer, stream.byteOffset, stream.byteLength);
+    const receiptAt = buf.lastIndexOf(': outbid-receipt=');
+    if (receiptAt < 0) return no('no_receipt');
+    const at = buf.lastIndexOf(': outbid-sha256=', receiptAt);
+    if (at < 0) return no('bad_sse_trailer');
+    const m = TRAILER_V2.exec(buf.subarray(at).toString('latin1'));
     if (!m || Number(m[2]) !== at) return no('bad_sse_trailer');
     return { ok: true, body: buf.subarray(0, at), digest: m[1], token: m[3] };
   } catch {
@@ -284,12 +521,16 @@ export function withReceiptVerification(fetchImpl, opts = {}) {
         if (!type.includes('text/event-stream')) {
           if (!header) return { ok: false, reason: 'no_receipt' };
           const body = Buffer.from(await res.clone().arrayBuffer());
-          return verdict(verifyReceipt(header.trim(), { ...base, expect: buildExpect(reqInfo, res, staticExpect, body) }));
+          const token = header.trim();
+          const verifyToken = token.startsWith('v2.') ? verifyReceiptV2 : verifyReceipt;
+          return verdict(verifyToken(token, { ...base, expect: buildExpect(reqInfo, res, staticExpect, body) }));
         }
         const stream = Buffer.from(await res.clone().arrayBuffer());
-        const split = splitSseReceipt(stream);
+        let split = splitSseReceipt(stream);
+        if (!split.ok && split.reason === 'bad_sse_trailer') split = splitSseReceiptV2(stream);
         if (!split.ok) return verdict(split);
-        return verdict(verifyReceipt(split.token, { ...base, expect: buildExpect(reqInfo, res, staticExpect, split.body) }));
+        const verifyToken = split.token.startsWith('v2.') ? verifyReceiptV2 : verifyReceipt;
+        return verdict(verifyToken(split.token, { ...base, expect: buildExpect(reqInfo, res, staticExpect, split.body) }));
       } catch {
         return { ok: false, reason: 'verifier_error' };
       }
