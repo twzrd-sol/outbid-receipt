@@ -282,6 +282,12 @@ The 54 cases:
 One stream case, a changed body character, is among the `mismatch` cases. The generator also sends the reference
 31 malformed inputs (wrong types, empty, oversized); none throws.
 
+`vectors/receipt-negative-vectors.json` adds 69 v1 cases beyond these: body and request hashes, payment fields,
+`kid`, pinned keys and their `not_before`/`retired_at` values, key rotation, and malformed header values.
+`vectors/receipt-negative-vectors-v2.json` runs the 28 pinned-key and rotation cases on the v2 receipt.
+`reference/gen-negative-vectors.mjs` writes both from the same test keys (`--check` fails when either is stale). A
+case marked `reason_undefined_by_spec` names no reason this text defines; a verifier passes it by refusing it.
+
 Run on Node v24.22.1. Cross-checked in Python 3 with `cryptography` 46.0.5: both valid signatures verify, both
 hashes match, and the payload text built with one format string equals the signed text. A verifier written in
 Python from this text and the vectors alone gets 54 of 54. outbid's `test/receipt-v1.test.js` runs all 54

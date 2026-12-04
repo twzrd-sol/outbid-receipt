@@ -1,18 +1,22 @@
-// Runs every case in receipt-vectors.json, the live fixture, and the fetch wrapper. node --test test.mjs
+// Runs every file in vectors/ (v1, v2, the negative vectors, the live fixture) and the fetch wrapper. node --test test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import crypto from 'node:crypto';
 import { verifyReceipt, verifyReceiptV2, signReceiptV2, splitSseReceipt, splitSseReceiptV2, withReceiptVerification, expectedTokenAccount, KEYS_PATH, SOLANA_NETWORK_ALIASES, b58encode, b58decode } from './index.mjs';
 
 const dir = new URL(process.env.RECEIPT_VECTORS_DIR ? 'file://' + process.env.RECEIPT_VECTORS_DIR.replace(/\/?$/, '/') : '../vectors/', import.meta.url);
-const V = JSON.parse(readFileSync(new URL('receipt-vectors.json', dir), 'utf8'));
-const F = JSON.parse(readFileSync(new URL('receipt-fixture-live-20261123.json', dir), 'utf8'));
-const V2 = JSON.parse(readFileSync(new URL('receipt-vectors-v2.json', dir), 'utf8'));
+const loaded = new Set();
+const load = (name) => { loaded.add(name); return JSON.parse(readFileSync(new URL(name, dir), 'utf8')); };
+const V = load('receipt-vectors.json');
+const F = load('receipt-fixture-live-20261123.json');
+const V2 = load('receipt-vectors-v2.json');
+const N = load('receipt-negative-vectors.json');
+const N2 = load('receipt-negative-vectors-v2.json');
 const utf8 = (s) => Buffer.from(s, 'utf8');
 
-function optsFor(c) {
-  const d = V.defaults, w = c.with || {};
+function optsFor(c, doc = V) {
+  const d = doc.defaults, w = c.with || {};
   const e = { ...d.expect, ...(w.expect || {}) };
   for (const k of w.expect_remove || []) delete e[k];
   return {
@@ -21,8 +25,8 @@ function optsFor(c) {
   };
 }
 
-function runCase(c) {
-  const { e, ...o } = optsFor(c);
+function runCase(c, doc = V) {
+  const { e, ...o } = optsFor(c, doc);
   let token = c.token, body = e.body_utf8 === undefined ? undefined : utf8(e.body_utf8);
   if (c.stream_utf8 !== undefined) {
     const s = splitSseReceipt(utf8(c.stream_utf8));
@@ -45,8 +49,8 @@ for (const c of V.cases) {
 }
 
 // --- v2 (Solana) vectors ---------------------------------------------------
-function runCaseV2(c) {
-  const d = V2.defaults, w = c.with || {};
+function runCaseV2(c, doc = V2) {
+  const d = doc.defaults, w = c.with || {};
   const e = { ...d.expect, ...(w.expect || {}) };
   let token = c.token, body = e.body_utf8 === undefined ? undefined : utf8(e.body_utf8);
   if (c.stream_utf8 !== undefined) {
@@ -69,6 +73,21 @@ for (const c of V2.cases) {
     else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
   });
 }
+
+// receipt-negative-vectors.json and -v2.json, from reference/gen-negative-vectors.mjs. A case marked
+// reason_undefined_by_spec passes on any refusal: SPEC.md names no reason for it.
+function checkNegative(c, r) {
+  if (c.expected.ok) assert.equal(r.ok, true, JSON.stringify(r));
+  else if (c.expected.reason_undefined_by_spec) assert.equal(r.ok, false, JSON.stringify(r));
+  else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
+}
+
+for (const c of N.cases) test('negative vector ' + c.name, () => checkNegative(c, runCase(c, N)));
+for (const c of N2.cases) test('v2 negative vector ' + c.name, () => checkNegative(c, runCaseV2(c, N2)));
+
+test('every file in the vectors directory is read by this runner', () => {
+  assert.deepEqual(readdirSync(dir).sort().filter((f) => !loaded.has(f)), []);
+});
 
 test('expectedTokenAccount is deterministic, distinct per owner, and rejects bad keys', () => {
   const d = V2.defaults.expect;

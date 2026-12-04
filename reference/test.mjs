@@ -6,6 +6,8 @@ import { verifyReceipt, verifyReceiptV2, splitSseReceipt, splitSseReceiptV2 } fr
 const read = (name) => JSON.parse(readFileSync(new URL(`../vectors/${name}`, import.meta.url), 'utf8'));
 const v1 = read('receipt-vectors.json');
 const v2 = read('receipt-vectors-v2.json');
+const n1 = read('receipt-negative-vectors.json');
+const n2 = read('receipt-negative-vectors-v2.json');
 const bytes = (s) => s === undefined ? undefined : Buffer.from(s, 'utf8');
 
 function run(c, defaults, useV2) {
@@ -26,11 +28,13 @@ function run(c, defaults, useV2) {
     now_seconds: override.now_seconds ?? defaults.now_seconds, max_age_seconds: override.max_age_seconds ?? defaults.max_age_seconds, expect });
 }
 
-for (const [name, vectors, useV2] of [['v1', v1, false], ['v2', v2, true]]) {
+for (const [name, vectors, useV2] of [['v1', v1, false], ['v2', v2, true], ['v1 negative', n1, false], ['v2 negative', n2, true]]) {
   for (const c of vectors.cases) {
     test(`${name} reference ${c.name}`, () => {
       const result = run(c, vectors.defaults, useV2);
       if (c.expected.ok) assert.equal(result.ok, true, JSON.stringify(result));
+      // A negative-vector case marked reason_undefined_by_spec passes on any refusal.
+      else if (c.expected.reason_undefined_by_spec) assert.equal(result.ok, false, JSON.stringify(result));
       else assert.deepEqual({ ok: result.ok, reason: result.reason }, c.expected);
     });
   }
