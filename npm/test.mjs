@@ -82,10 +82,15 @@ function checkNegative(c, r) {
   else assert.deepEqual({ ok: r.ok, reason: r.reason }, { ok: false, reason: c.expected.reason });
 }
 
+test('negative vector files have 69 and 28 cases', () => {
+  assert.equal(N.cases.length, 69);
+  assert.equal(N2.cases.length, 28);
+});
+
 for (const c of N.cases) test('negative vector ' + c.name, () => checkNegative(c, runCase(c, N)));
 for (const c of N2.cases) test('v2 negative vector ' + c.name, () => checkNegative(c, runCaseV2(c, N2)));
 
-test('every file in the vectors directory is read by this runner', () => {
+test('every file in the vectors directory is read by this runner', { skip: process.env.RECEIPT_VECTORS_DIR ? 'RECEIPT_VECTORS_DIR is set' : false }, () => {
   assert.deepEqual(readdirSync(dir).sort().filter((f) => !loaded.has(f)), []);
 });
 
