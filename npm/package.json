@@ -1,6 +1,6 @@
 {
   "name": "outbid-receipt-verify",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": false,
   "description": "Zero-dependency offline verifier for Outbid-Receipt v1 and v2 (Solana) seller-signed delivery receipts.",
   "type": "module",

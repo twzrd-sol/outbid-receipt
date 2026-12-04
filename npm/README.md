@@ -9,7 +9,9 @@ version automatically. `expectedTokenAccount(owner, mint, tokenProgram)`
 derives the Solana associated token account without an RPC call.
 
 Pin the issuer's keys once from `<iss>/.well-known/outbid-receipt-keys.json`, then verify each receipt offline
-against your own request bytes, response bytes, payer, the payment you signed and your age limit. A value you do
+against your own request bytes, response bytes, payer, the payment you signed and your age limit. From 0.2.1 a pinned
+key whose `not_before` or `retired_at` is neither `null` nor Unix seconds refuses the key set (`bad_pinned_keys`);
+earlier versions read such a value as no bound. A value you do
 not supply is refused (`missing_expectation:<name>`), never passed. No receipt means "no verified receipt",
 never "not paid". The `fetch` wrapper reads `Outbid-Receipt` and falls back to `X-Outbid-Receipt` (alias until
 2027-01-31).

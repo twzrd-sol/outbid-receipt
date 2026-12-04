@@ -179,7 +179,9 @@ Each of the two lines ends with one `\n`, and one more `\n` ends the stream.
 ```
 
   `kid`, `kty`, `crv` and `x` are the JWK members of an Ed25519 public key (RFC 8037). `not_before` and
-  `retired_at` are Unix seconds; `retired_at` is `null` while the key signs.
+  `retired_at` are Unix seconds; `retired_at` is `null` while the key signs. A verifier refuses the key set when
+  either is present and is anything else, such as a date string, a fraction or a number past 2^53 - 1
+  [`bad_pinned_keys`]: read as no bound, it would let a retired key verify.
 - Pinning: a verifier copies the entries it trusts into its own configuration, with the issuer, from this file
   over TLS at setup or from `skill/SKILL.md`. It never fetches a key because a receipt arrived, and nothing in a
   receipt says where keys are.
@@ -204,7 +206,8 @@ reference and the vectors use.
    `v1`; the payload is 1 to 6000 base64url characters and the signature is 86; decoding each and encoding it
    again gives the same text.
 2. Signature [`bad_signature`]. The pinned keys come first [`bad_pinned_keys`: none, or an entry that is not an
-   Ed25519 JWK with a valid `kid` and a 43-character `x`]. Ed25519 over the ASCII bytes of `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>`
+   Ed25519 JWK with a valid `kid` and a 43-character `x`, or whose `not_before` or `retired_at` is present and is
+   neither `null` nor an integer from 0 to 2^53 - 1]. Ed25519 over the ASCII bytes of `OUTBID:DELIVERY_RECEIPT_V1.<payload_b64url>`
    under one of the pinned keys. Nothing is parsed before this passes.
 3. One reading. The decoded payload parses as a JSON object [`bad_json`]. It has exactly the twelve keys, and
    `request` exactly its three [`bad_keys`]. Every value has its format [`bad_field:<key>`, for example
@@ -278,6 +281,12 @@ The 54 cases:
 
 One stream case, a changed body character, is among the `mismatch` cases. The generator also sends the reference
 31 malformed inputs (wrong types, empty, oversized); none throws.
+
+`vectors/receipt-negative-vectors.json` adds 69 v1 cases beyond these: body and request hashes, payment fields,
+`kid`, pinned keys and their `not_before`/`retired_at` values, key rotation, and malformed header values.
+`vectors/receipt-negative-vectors-v2.json` runs the 28 pinned-key and rotation cases on the v2 receipt.
+`reference/gen-negative-vectors.mjs` writes both from the same test keys (`--check` fails when either is stale). A
+case marked `reason_undefined_by_spec` names no reason this text defines; a verifier passes it by refusing it.
 
 Run on Node v24.22.1. Cross-checked in Python 3 with `cryptography` 46.0.5: both valid signatures verify, both
 hashes match, and the payload text built with one format string equals the signed text. A verifier written in
